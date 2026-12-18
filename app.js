@@ -1,0 +1,189 @@
+'use strict';
+(()=>{
+const AUTOLOCK=120000,HIDELOCK=60000,REVEAL=15000,ITER=600000;
+const enc=new TextEncoder(),dec=new TextDecoder(),root=document.getElementById('app');
+let K=null,META=null,items=[],tab='card',idle,hiddenAt=0,tt;
+
+/* ---------- ابزارها (ساخت DOM بدون innerHTML برای داده‌ها = بدون XSS) ---------- */
+const h=(t,a={},...c)=>{const e=document.createElement(t);for(const k in a){const v=a[k];if(v==null||v===false)continue;if(k==='class')e.className=v;else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),v);else e.setAttribute(k,v===true?'':v)}for(const x of c.flat())if(x!=null&&x!==false)e.append(x);return e};
+const ICONS={
+eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+eyeoff:'<path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6A16.6 16.6 0 0 0 2 12s3.6 7 10 7c1.7 0 3.2-.4 4.5-1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+copy:'<rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/>',
+edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+trash:'<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
+lock:'<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+plus:'<path d="M12 5v14M5 12h14"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',
+card:'<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/>',
+key:'<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3"/>',
+sliders:'<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'};
+const ic=n=>{const s=h('span',{class:'ic'});s.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[n]+'</svg>';return s};
+const LS={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const b64=u=>btoa(String.fromCharCode(...u)),unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+const dg=s=>String(s??'').replace(/[\u06f0-\u06f9]/g,d=>d.charCodeAt(0)-1776).replace(/[\u0660-\u0669]/g,d=>d.charCodeAt(0)-1632); // ارقام فارسی/عربی ← انگلیسی
+const only=s=>dg(s).replace(/\D/g,'');
+const fmt=s=>only(s).slice(0,16).replace(/(\d{4})(?=\d)/g,'$1 ');
+const toast=m=>{const t=document.getElementById('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),1800)};
+const copy=async(v,l)=>{try{await navigator.clipboard.writeText(v);toast(l+' کپی شد')}catch{toast('کپی انجام نشد')}};
+const show=(...n)=>root.replaceChildren(...n);
+
+/* ---------- ذخیره‌سازی: IndexedDB (نه کش مرورگر) ---------- */
+const DB=new Promise((ok,no)=>{const r=indexedDB.open('ramzyar',1);r.onupgradeneeded=()=>{r.result.createObjectStore('meta');r.result.createObjectStore('items',{keyPath:'id'})};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const idb=(st,m,fn)=>DB.then(db=>new Promise((ok,no)=>{const t=db.transaction(st,m,m==='readwrite'?{durability:'strict'}:undefined),r=fn(t);t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>no(t.error)}));
+
+/* ---------- رمزنگاری: PBKDF2-SHA256 (600k) ← کلید AES-256-GCM، IV تصادفی برای هر رکورد ---------- */
+const derive=async(pw,salt,iter)=>{const m=await crypto.subtle.importKey('raw',enc.encode(pw),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},m,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])};
+const seal=async(k,obj,aad)=>{const iv=rnd(12),ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(aad)},k,enc.encode(JSON.stringify(obj)));return{iv:b64(iv),ct:b64(new Uint8Array(ct))}};
+const unseal=async(k,r,aad)=>JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(r.iv),additionalData:enc.encode(aad)},k,unb64(r.ct))));
+const mk=async pw=>{const salt=rnd(16),k=await derive(pw,salt,ITER),chk=await seal(k,'ok','chk');META={v:1,kdf:'PBKDF2-SHA256',iter:ITER,salt:b64(salt),chk};await idb('meta','readwrite',t=>t.objectStore('meta').put(META,'vault'));K=k};
+const tryKey=async(pw,m)=>{try{const k=await derive(pw,unb64(m.salt),m.iter);await unseal(k,m.chk,'chk');return k}catch{return null}};
+const loadAll=async()=>{items=[];let bad=0;for(const r of await idb('items','readonly',t=>t.objectStore('items').getAll())){try{items.push({...await unseal(K,r,r.id),id:r.id,t:r.t,ts:r.ts})}catch{bad++}}items.sort((a,b)=>b.ts-a.ts);if(bad)toast(bad+' مورد خوانده نشد')};
+const put=(t,d,id=crypto.randomUUID())=>seal(K,d,id).then(r=>idb('items','readwrite',x=>x.objectStore('items').put({id,t,...r,ts:Date.now()})));
+const rm=id=>idb('items','readwrite',t=>t.objectStore('items').delete(id));
+
+/* ---------- بانک‌ها (از روی 6 رقم اول) — لوگو = نشان حرفی با رنگ بانک؛ ستون سوم رنگ است ---------- */
+const BANKS=`603799|بانک ملی ایران|#0f766e
+589210|بانک سپه|#c2610c
+627648|بانک توسعه صادرات|#0e7490
+627961|بانک صنعت و معدن|#475569
+603770,639217|بانک کشاورزی|#15803d
+628023|بانک مسکن|#c2410c
+627760|پست بانک ایران|#4d7c0f
+502908|بانک توسعه تعاون|#16a34a
+627412|بانک اقتصاد نوین|#6d28d9
+622106,627884,639194|بانک پارسیان|#7e22ce
+502229,639347|بانک پاسارگاد|#a16207
+627488,502910|بانک کارآفرین|#047857
+621986|بانک سامان|#0369a1
+639346|بانک سینا|#1d4ed8
+639607|بانک سرمایه|#0f766e
+636214|بانک آینده|#9a3412
+502806,504706|بانک شهر|#be123c
+502938|بانک دی|#075985
+603769|بانک صادرات ایران|#1e3a8a
+610433|بانک ملت|#b91c1c
+627353,585983|بانک تجارت|#1e40af
+589463|بانک رفاه کارگران|#0e7490
+627381|بانک انصار|#9f1239
+639370|بانک مهر اقتصاد|#0369a1
+639599|بانک قوامین|#854d0e
+606373|بانک قرض‌الحسنه مهر ایران|#0c4a6e
+505416|بانک گردشگری|#0e7490
+505785|بانک ایران زمین|#4338ca
+585947,505809|بانک خاورمیانه|#6d28d9
+636949|بانک حکمت ایرانیان|#92400e
+628157|موسسه اعتباری توسعه|#115e59
+505801|موسسه اعتباری کوثر|#0f766e
+507677|موسسه اعتباری نور|#3730a3
+606256|موسسه اعتباری ملل|#475569
+581874|بانک ایران‌ونزوئلا|#166534
+504172|بانک قرض‌الحسنه رسالت|#115e59
+636795|بانک مرکزی ایران|#334155`;
+const BM={};for(const l of BANKS.split('\n')){const[b,n,c]=l.split('|');for(const x of b.split(','))BM[x]={n,c}}
+const bankOf=s=>BM[only(s).slice(0,6)];
+const hue=s=>{let x=7;for(const c of s)x=Math.imul(x,31)+c.codePointAt(0)|0;return`hsl(${Math.abs(x)%360},52%,40%)`};
+const em=(n,c)=>{const e=h('span',{class:'em'},([...n.replace(/^(بانک|موسسه اعتباری)\s+/,'')][0]||'?').toUpperCase());e.style.setProperty('--c',c||hue(n));return e};
+const SITES=['اینستاگرام','تلگرام','واتس‌اپ','ایتا','بله','روبیکا','گوگل / جیمیل','فیسبوک','ایکس (توییتر)','لینکدین','گیت‌هاب','یوتیوب','آپارات','دیجی‌کالا','دیوار','اسنپ','تپسی','Apple ID','مایکروسافت','نتفلیکس','آمازون'];
+
+/* ---------- اعتبارسنجی ---------- */
+const shebaOK=s=>/^IR\d{24}$/.test(s)&&BigInt(s.slice(4)+'1827'+s.slice(2,4))%97n===1n;
+const vCard=f=>{const e={},d={};
+ d.num=only(f.num);if(!d.num)e.num='شماره کارت را وارد کنید.';else if(d.num.length!==16)e.num='شماره کارت باید 16 رقم باشد.';
+ const x=only(f.exp),a=+x.slice(0,2),b=+x.slice(2),mo=v=>v>=1&&v<=12;
+ if(!x)e.exp='تاریخ انقضا را وارد کنید.';else if(x.length!==4||!(mo(a)||mo(b)))e.exp='تاریخ انقضا را به شکل 04/09 وارد کنید.';else d.exp=x.slice(0,2)+'/'+x.slice(2);
+ d.cvv=only(f.cvv);if(!d.cvv)e.cvv='CVV2 را وارد کنید.';else if(!/^\d{3,4}$/.test(d.cvv))e.cvv='CVV2 باید 3 یا 4 رقم باشد.';
+ d.pin=only(f.pin);if(!d.pin)e.pin='رمز کارت را وارد کنید.';else if(!/^\d{4}$/.test(d.pin))e.pin='رمز کارت باید 4 رقم باشد.';
+ let ib=dg(f.iban).toUpperCase().replace(/[\s-]/g,'');if(/^\d{24}$/.test(ib))ib='IR'+ib;d.iban=ib;if(ib&&!shebaOK(ib))e.iban='شماره شبا معتبر نیست؛ باید IR و 24 رقم باشد.';
+ return{e,d}};
+
+/* ---------- اجزای رابط ---------- */
+const fld=(l,i)=>{const er=h('div',{class:'er',role:'alert'}),el=h('label',{class:'f'},h('span',{},l),i,er);return{el,set:m=>{er.textContent=m||'';el.classList.toggle('bad',!!m)}}};
+const pwi=(ph,x={})=>{const i=h('input',{type:'password',dir:'ltr',autocomplete:'off',autocapitalize:'off',spellcheck:'false',placeholder:ph,...x}),b=h('button',{type:'button',class:'ib','aria-label':'نمایش یا پنهان‌کردن',onclick:()=>{const s=i.type==='password';i.type=s?'text':'password';b.replaceChildren(ic(s?'eyeoff':'eye'))}},ic('eye'));return{i,w:h('div',{class:'pw'},i,b)}};
+const modal=t=>{const body=h('div',{class:'mb'}),close=()=>ov.remove(),ov=h('div',{class:'ov',onclick:e=>e.target===ov&&close()},h('div',{class:'sheet',role:'dialog','aria-modal':'true'},h('div',{class:'sh'},h('b',{},t),h('button',{type:'button',class:'ib','aria-label':'بستن',onclick:close},ic('x'))),body));document.body.append(ov);return{body,close}};
+const cp=(v,l)=>h('button',{type:'button',class:'ib','aria-label':'کپی '+l,onclick:()=>copy(typeof v==='function'?v():v,l)},ic('copy'));
+const acts=(edit,id)=>h('span',{class:'sw'},h('button',{type:'button',class:'ib','aria-label':'ویرایش',onclick:edit},ic('edit')),h('button',{type:'button',class:'ib','aria-label':'حذف',onclick:()=>confirmDel(id)},ic('trash')));
+const secret=(get,auth,cl)=>{const v=h('span',{class:'v'},'••••••');let t,on=0;
+ const hide=()=>{clearTimeout(t);on=0;v.textContent='••••••';b.replaceChildren(ic('eye'))},
+ showit=()=>{on=1;v.textContent=get();b.replaceChildren(ic('eyeoff'));t=setTimeout(hide,REVEAL)},
+ b=h('button',{type:'button',class:'ib','aria-label':'نمایش',onclick:()=>on?hide():auth?reauth(showit):showit()},ic('eye'));
+ return h('span',{class:'sw'},v,b,cl&&cp(get,cl))};
+const reauth=ok=>{const m=modal('تأیید رمز اصلی'),i=h('input',{type:'password',dir:'ltr',autocomplete:'off',placeholder:'رمز اصلی'}),F=fld('برای نمایش، رمز اصلی را دوباره وارد کنید.',i),btn=h('button',{class:'btn',type:'submit'},'تأیید');
+ m.body.append(h('form',{novalidate:true,autocomplete:'off',onsubmit:async e=>{e.preventDefault();btn.disabled=true;btn.textContent='در حال بررسی…';const k=await tryKey(i.value,META);btn.disabled=false;btn.textContent='تأیید';if(k){m.close();ok()}else{F.set('رمز اصلی اشتباه است.');i.select()}}},F.el,btn));i.focus()};
+const confirmDel=id=>{const m=modal('این مورد حذف شود؟');m.body.append(h('p',{class:'mu'},'حذف برای همیشه است و برگشت ندارد.'),h('button',{class:'btn dng',type:'button',onclick:async()=>{await rm(id);m.close();await loadAll();render();toast('حذف شد')}},'حذف'),h('button',{class:'btn ghost',type:'button',onclick:m.close},'انصراف'))};
+
+/* ---------- فرم کارت ---------- */
+const cardForm=(c={})=>{const m=modal(c.id?'ویرایش کارت':'کارت جدید');
+ const n=h('input',{dir:'ltr',inputmode:'numeric',autocomplete:'off',placeholder:'0000 0000 0000 0000',maxlength:19,value:fmt(c.num||'')}),
+ x=h('input',{dir:'ltr',inputmode:'numeric',autocomplete:'off',placeholder:'04/09',maxlength:5,value:c.exp||''}),
+ cv=pwi('3 یا 4 رقم',{inputmode:'numeric',maxlength:4,value:c.cvv||''}),pn=pwi('4 رقم',{inputmode:'numeric',maxlength:4,value:c.pin||''}),
+ ib=h('input',{dir:'ltr',autocomplete:'off',autocapitalize:'characters',spellcheck:'false',placeholder:'IR000000000000000000000000',maxlength:30,value:c.iban||''}),info=h('div',{class:'bk'});
+ const F={num:fld('شماره کارت',n),exp:fld('تاریخ انقضا (سال/ماه)',x),cvv:fld('CVV2',cv.w),pin:fld('رمز چهار رقمی کارت',pn.w),iban:fld('شماره شبا (اختیاری)',ib)};
+ const upd=()=>{const b=bankOf(n.value);info.replaceChildren(...(b?[em(b.n,b.c),b.n]:only(n.value).length>=6?['بانک شناسایی نشد']:[]))};
+ n.addEventListener('input',()=>{n.value=fmt(n.value);upd()});
+ x.addEventListener('input',()=>{const d=only(x.value).slice(0,4);x.value=d.length>2?d.slice(0,2)+'/'+d.slice(2):d});
+ for(const i of[cv.i,pn.i])i.addEventListener('input',()=>{i.value=only(i.value)});
+ m.body.append(h('form',{novalidate:true,autocomplete:'off',onsubmit:async e=>{e.preventDefault();const{e:E,d}=vCard({num:n.value,exp:x.value,cvv:cv.i.value,pin:pn.i.value,iban:ib.value});for(const k in F)F[k].set(E[k]);const bad=Object.keys(E)[0];if(bad)return F[bad].el.scrollIntoView({block:'center',behavior:'smooth'});await put('card',d,c.id);m.close();await loadAll();render();toast('ذخیره شد')}},F.num.el,info,F.exp.el,F.cvv.el,F.pin.el,F.iban.el,h('button',{class:'btn',type:'submit'},'ذخیره')));
+ upd();n.focus()};
+
+/* ---------- فرم حساب کاربری ---------- */
+const acctForm=(a={})=>{const m=modal(a.id?'ویرایش حساب':'حساب جدید');
+ const s=h('input',{list:'sites',autocomplete:'off',placeholder:'مثلاً اینستاگرام',value:a.site||''}),u=h('input',{dir:'ltr',autocomplete:'off',autocapitalize:'off',spellcheck:'false',placeholder:'username',value:a.user||''}),p=pwi('رمز حساب',{value:a.pw||''});
+ const F={site:fld('سایت یا شبکهٔ اجتماعی',s),user:fld('نام کاربری',u),pw:fld('رمز',p.w)};
+ m.body.append(h('form',{novalidate:true,autocomplete:'off',onsubmit:async e=>{e.preventDefault();const d={site:s.value.trim(),user:u.value.trim(),pw:p.i.value},E={};if(!d.site)E.site='نام سایت یا شبکهٔ اجتماعی را وارد کنید.';if(!d.user)E.user='نام کاربری را وارد کنید.';if(!d.pw)E.pw='رمز را وارد کنید.';for(const k in F)F[k].set(E[k]);const bad=Object.keys(E)[0];if(bad)return F[bad].el.scrollIntoView({block:'center',behavior:'smooth'});await put('acct',d,a.id);m.close();await loadAll();render();toast('ذخیره شد')}},F.site.el,F.user.el,F.pw.el,h('datalist',{id:'sites'},SITES.map(v=>h('option',{value:v}))),h('button',{class:'btn',type:'submit'},'ذخیره')));
+ s.focus()};
+
+/* ---------- نمایش ---------- */
+const cardTile=c=>{const b=bankOf(c.num),face=h('div',{class:'face'},
+ h('div',{class:'hd'},b?em(b.n,b.c):em('?','#64748b'),h('b',{},b?b.n:'بانک نامشخص'),acts(()=>cardForm(c),c.id)),
+ h('div',{class:'rw'},h('span',{class:'v cn'},fmt(c.num)),cp(c.num,'شماره کارت')),
+ h('div',{class:'rw'},h('span',{},'تاریخ انقضا'),h('span',{class:'v'},c.exp)));
+ if(b)face.style.setProperty('--c',b.c);
+ return h('article',{class:'card'},face,h('div',{class:'dt'},h('div',{class:'rw'},h('span',{},'CVV2'),secret(()=>c.cvv,true)),h('div',{class:'rw'},h('span',{},'رمز کارت'),secret(()=>c.pin,true)),c.iban&&h('div',{class:'rw'},h('span',{class:'v'},c.iban),cp(c.iban,'شماره شبا'))))};
+const acctTile=a=>h('article',{class:'acct'},h('div',{class:'hd'},em(a.site),h('b',{},a.site),acts(()=>acctForm(a),a.id)),h('div',{class:'rw'},h('span',{class:'v'},a.user),cp(a.user,'نام کاربری')),h('div',{class:'rw'},h('span',{},'رمز'),secret(()=>a.pw,false,'رمز')));
+const add=()=>tab==='card'?cardForm():acctForm();
+const empty=()=>h('div',{class:'empty'},h('p',{class:'mu'},tab==='card'?'هنوز کارتی ثبت نشده است.':'هنوز حسابی ثبت نشده است.'),h('button',{class:'btn',type:'button',onclick:add},tab==='card'?'افزودن کارت':'افزودن حساب'));
+const nav=()=>h('nav',{class:'nav'},...[['card','card','کارت‌ها'],['acct','key','حساب‌ها'],['set','sliders','تنظیمات']].map(([k,i,l])=>h('button',{type:'button',class:tab===k?'on':'',onclick:()=>{tab=k;render()}},ic(i),l)));
+const render=()=>{const list=items.filter(x=>x.t===tab);
+ show(h('header',{class:'top'},h('img',{src:'icons/logo.svg',alt:'',width:34,height:34}),h('b',{},'رمز یار'),tab!=='set'&&h('button',{type:'button',class:'ib','aria-label':'افزودن',onclick:add},ic('plus')),h('button',{type:'button',class:'ib','aria-label':'قفل',onclick:lock},ic('lock'))),
+  h('main',{},tab==='set'?settings():list.length?list.map(tab==='card'?cardTile:acctTile):empty()),nav())};
+
+/* ---------- تنظیمات، بکاپ و بازیابی ---------- */
+const pick=()=>h('label',{class:'btn ghost'},'بازیابی از فایل بکاپ',h('input',{type:'file',accept:'.json,application/json',class:'hid',onchange:e=>importFile(e.target.files[0])}));
+const exportBackup=async()=>{const[meta,its]=await Promise.all([idb('meta','readonly',t=>t.objectStore('meta').get('vault')),idb('items','readonly',t=>t.objectStore('items').getAll())]);
+ const d=new Date().toISOString().slice(0,10),a=h('a',{href:URL.createObjectURL(new Blob([JSON.stringify({app:'ramzyar',v:1,at:new Date().toISOString(),meta,items:its},null,1)],{type:'application/json'})),download:'ramz-yar-backup-'+d+'.json'});
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);LS.set('lastBackup',d);toast('فایل بکاپ ساخته شد');if(K)render()};
+const importFile=async f=>{if(!f)return;let d;try{d=JSON.parse(await f.text())}catch{}
+ const ok=d&&d.app==='ramzyar'&&d.v===1&&d.meta&&typeof d.meta.salt==='string'&&d.meta.chk&&Number.isInteger(d.meta.iter)&&d.meta.iter>=100000&&d.meta.iter<=10000000&&Array.isArray(d.items)&&d.items.every(x=>x&&typeof x.id==='string'&&typeof x.iv==='string'&&typeof x.ct==='string'&&(x.t==='card'||x.t==='acct'));
+ if(!ok)return toast('فایل بکاپ معتبر نیست.');
+ const m=modal('بازیابی از بکاپ');m.body.append(h('p',{class:'mu'},'اطلاعات فعلی این دستگاه (اگر باشد) با اطلاعات بکاپ جایگزین می‌شود. بعد از بازیابی، با رمز اصلیِ همان بکاپ وارد شوید.'),
+  h('button',{class:'btn dng',type:'button',onclick:async()=>{await idb(['meta','items'],'readwrite',t=>{const s=t.objectStore('items');s.clear();d.items.forEach(x=>s.put(x));t.objectStore('meta').put(d.meta,'vault')});m.close();lock();toast('بازیابی شد؛ با رمز اصلی بکاپ وارد شوید.')}},'جایگزین کن'),h('button',{class:'btn ghost',type:'button',onclick:m.close},'انصراف'))};
+const settings=()=>{const th=LS.get('theme')||'auto',last=LS.get('lastBackup'),st=h('p',{class:'mu'},'…'),box=(t,...c)=>h('section',{},h('h2',{},t),...c);
+ Promise.resolve(navigator.storage?.persisted?.()).then(p=>{st.textContent=p?'ذخیره‌سازی پایدار فعال است.':'ذخیره‌سازی پایدار هنوز فعال نیست.'}).catch(()=>{});
+ return h('div',{class:'set'},
+  box('نمایش',h('div',{class:'seg'},...[['auto','خودکار'],['light','روز'],['dark','شب']].map(([k,l])=>h('button',{type:'button',class:th===k?'on':'',onclick:()=>{LS.set('theme',k);applyTheme();render()}},l)))),
+  box('پشتیبان‌گیری',h('p',{class:'mu'},'فایل بکاپ رمزنگاری‌شده است و فقط با همین رمز اصلی باز می‌شود. '+(last?'آخرین بکاپ: '+last+'.':'هنوز بکاپ نگرفته‌اید.')),h('button',{class:'btn',type:'button',onclick:exportBackup},'دریافت فایل بکاپ'),pick()),
+  box('ماندگاری اطلاعات',st,h('button',{class:'btn ghost',type:'button',onclick:async()=>{const p=await navigator.storage?.persist?.();toast(p?'ذخیره‌سازی پایدار فعال شد.':'مرورگر اجازه نداد؛ برنامه را روی صفحهٔ اصلی نصب کنید.');render()}},'درخواست ذخیره‌سازی پایدار'),h('p',{class:'mu'},'برای جلوگیری از پاک‌شدن اطلاعات، برنامه را نصب کنید، گزینهٔ پاک‌کردن اطلاعات سایت را نزنید و مرتب بکاپ بگیرید.')),
+  box('نکات امنیتی',h('ul',{class:'mu'},...['ورود دومرحله‌ای (2FA) حساب GitHub را فعال نگه دارید؛ دسترسی به مخزن یعنی امکان تزریق کد مخرب.','رمز اصلی بازیابی‌شدنی نیست؛ آن را جایی امن یادداشت کنید.','برنامه بعد از 2 دقیقه بی‌فعالیتی یا 1 دقیقه خروج از برنامه خودکار قفل می‌شود.'].map(t=>h('li',{},t)))),
+  h('p',{class:'mu'},'رمز یار، نسخهٔ 1.0'))};
+const applyTheme=()=>{const t=LS.get('theme'),r=document.documentElement;t==='light'||t==='dark'?r.setAttribute('data-theme',t):r.removeAttribute('data-theme')};
+
+/* ---------- ورود، ساخت گاوصندوق و قفل ---------- */
+const logo=()=>h('img',{src:'icons/logo.svg',alt:'',width:88,height:88});
+const start=async()=>{await loadAll();Promise.resolve(navigator.storage?.persist?.()).catch(()=>{});bump();render()};
+const setupUI=()=>{const a=pwi('حداقل 8 نویسه'),b=pwi('رمز اصلی را تکرار کنید'),F1=fld('رمز اصلی',a.w),F2=fld('تکرار رمز اصلی',b.w),btn=h('button',{class:'btn',type:'submit'},'ساخت گاوصندوق');
+ show(h('form',{class:'gate',novalidate:true,autocomplete:'off',onsubmit:async e=>{e.preventDefault();const p=a.i.value,sh=p.length<8,df=p!==b.i.value;F1.set(sh?'رمز اصلی باید حداقل 8 نویسه باشد؛ یک عبارت طولانی امن‌تر است.':'');F2.set(df?'تکرار رمز با رمز اصلی یکی نیست.':'');if(sh||df)return;btn.disabled=true;btn.textContent='در حال ساخت کلید امن…';try{await mk(p);await start()}catch{btn.disabled=false;btn.textContent='ساخت گاوصندوق';toast('ساخت گاوصندوق ناموفق بود.')}}},
+  logo(),h('h1',{},'رمز یار'),h('p',{class:'mu'},'رمزها و کارت‌های بانکی شما فقط روی همین دستگاه و رمزنگاری‌شده ذخیره می‌شوند. رمز اصلی قابل بازیابی نیست؛ آن را فراموش نکنید.'),F1.el,F2.el,btn,pick()));a.i.focus()};
+const unlockUI=()=>{const a=pwi('رمز اصلی'),F=fld('رمز اصلی',a.w),btn=h('button',{class:'btn',type:'submit'},'ورود');
+ show(h('form',{class:'gate',novalidate:true,autocomplete:'off',onsubmit:async e=>{e.preventDefault();if(!a.i.value)return F.set('رمز اصلی را وارد کنید.');btn.disabled=true;btn.textContent='در حال بررسی…';const k=await tryKey(a.i.value,META);if(k){K=k;a.i.value='';await start()}else{F.set('رمز اصلی اشتباه است.');btn.disabled=false;btn.textContent='ورود';a.i.select()}}},logo(),h('h1',{},'رمز یار'),h('p',{class:'mu'},'برای ورود، رمز اصلی را وارد کنید.'),F.el,btn));a.i.focus()};
+const gate=async()=>{let m;try{m=await idb('meta','readonly',t=>t.objectStore('meta').get('vault'))}catch{return show(h('div',{class:'gate'},h('h2',{},'ذخیره‌سازی مرورگر در دسترس نیست'),h('p',{class:'mu'},'احتمالاً در حالت ناشناس هستید؛ برنامه را در پنجرهٔ عادی مرورگر باز کنید.')))}
+ META=m||null;m?unlockUI():setupUI()};
+const lock=()=>{K=null;META=null;items=[];clearTimeout(idle);document.querySelectorAll('.ov').forEach(o=>o.remove());gate()};
+const bump=()=>{clearTimeout(idle);if(K)idle=setTimeout(lock,AUTOLOCK)};
+['pointerdown','keydown','scroll','touchstart'].forEach(e=>addEventListener(e,bump,{passive:true,capture:true}));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(K&&Date.now()-hiddenAt>HIDELOCK)lock()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')[...document.querySelectorAll('.ov')].pop()?.remove()});
+
+applyTheme();
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+gate();
+})();
