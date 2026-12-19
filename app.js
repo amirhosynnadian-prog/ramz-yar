@@ -122,7 +122,6 @@ const BANKS=`603799|بانک ملی ایران
 636795|بانک مرکزی ایران`;
 const BM={};for(const l of BANKS.split('\n')){const[b,n]=l.split('|');for(const x of b.split(','))BM[x]=n}
 const bankOf=s=>BM[only(s).slice(0,6)];
-const badge=n=>h('span',{class:'bd'},([...n][0]||'?').toUpperCase());
 const SITES=['اینستاگرام','تلگرام','واتس‌اپ','ایتا','بله','روبیکا','گوگل / جیمیل','فیسبوک','ایکس (توییتر)','لینکدین','گیت‌هاب','یوتیوب','آپارات','دیجی‌کالا','دیوار','اسنپ','تپسی','Apple ID','مایکروسافت','نتفلیکس','آمازون'];
 
 /* ---------- اعتبارسنجی ---------- */
@@ -182,7 +181,7 @@ const cardTile=c=>{const b=bankOf(c.num);return h('article',{class:'bc'},
  h('div',{class:'r2'},h('span',{class:'v cn'},fmt(c.num)),cp(c.num,'شماره کارت')),
  h('div',{class:'r3'},chip('CVV2',secret(()=>c.cvv,true)),chip('رمز',secret(()=>c.pin,true)),c.iban&&chip('شبا',cp(c.iban,'شماره شبا'))))};
 const acctTile=a=>h('article',{class:'bc'},
- h('div',{class:'r1'},badge(a.site),h('b',{},a.site),acts(()=>acctForm(a),a.id)),
+ h('div',{class:'r1'},h('b',{},a.site),acts(()=>acctForm(a),a.id)),
  h('div',{class:'r2'},h('span',{class:'v'},a.user),cp(a.user,'نام کاربری')),
  h('div',{class:'r2'},h('span',{class:'s'},'رمز'),secret(()=>a.pw,true,'رمز')));
 const add=()=>tab==='card'?cardForm():acctForm();
@@ -243,7 +242,7 @@ const bump=()=>{clearTimeout(idle);if(K)idle=setTimeout(lock,AUTOLOCK)};
 document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(K&&Date.now()-hiddenAt>HIDELOCK)lock()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')[...document.querySelectorAll('.ov')].pop()?.click()});
 
-applyTheme();matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',applyTheme);
+setTimeout(()=>document.getElementById('splash')?.remove(),2400);applyTheme();matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',applyTheme);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 gate();
 })();
