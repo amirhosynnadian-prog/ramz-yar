@@ -1,4 +1,4 @@
-const V='ramzyar-v2.2',
+const V='ramzyar-v2.3',
 SHELL=['./','index.html','styles.css','app.js','manifest.json'],
 EXTRA=['theme.js','icons/logo.svg','icons/icon-180.png','icons/icon-192.png','icons/icon-512.png','icons/icon-512-maskable.png','fonts/Vazirmatn.woff2','fonts/Dana.woff2'],
 rq=u=>new Request(u,{cache:'reload'});
